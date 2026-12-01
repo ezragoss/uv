@@ -45,6 +45,8 @@ pub struct PyVenvConfiguration {
     pub(super) include_system_site_packages: bool,
     /// The Python version the virtual environment was created with
     pub(super) version: Option<Version>,
+    /// The base Python executable the virtual environment was created from.
+    pub(super) executable: Option<PathBuf>,
 }
 
 #[derive(Debug, Error)]
@@ -80,6 +82,17 @@ pub fn virtualenv_python_executable(venv: impl AsRef<Path>) -> PathBuf {
             return executable;
         }
 
+        // An interpreter not named `python.exe` (e.g. `mayapy.exe`) keeps its own name in the
+        // `Scripts` directory, recorded by the `executable` key of `pyvenv.cfg`.
+        if let Some(executable) = PyVenvConfiguration::parse(venv.join("pyvenv.cfg"))
+            .ok()
+            .and_then(|cfg| cfg.executable)
+            .and_then(|base| base.file_name().map(|name| venv.join("Scripts").join(name)))
+            && executable.exists()
+        {
+            return executable;
+        }
+
         // If none of these exist, return the standard location
         default_executable
     } else {
@@ -110,6 +123,7 @@ impl PyVenvConfiguration {
         let mut seed = false;
         let mut include_system_site_packages = true;
         let mut version = None;
+        let mut executable = None;
 
         // Per https://snarky.ca/how-virtual-environments-work/, the `pyvenv.cfg` file is not a
         // valid INI file, and is instead expected to be parsed by partitioning each line on the
@@ -143,6 +157,9 @@ impl PyVenvConfiguration {
                     // An unrecognized version only prevents checking the interpreter version.
                     version = Version::from_str(value.trim()).ok();
                 }
+                "executable" => {
+                    executable = Some(PathBuf::from(value.trim()));
+                }
                 _ => {}
             }
         }
@@ -155,6 +172,7 @@ impl PyVenvConfiguration {
             seed,
             include_system_site_packages,
             version,
+            executable,
         })
     }
 

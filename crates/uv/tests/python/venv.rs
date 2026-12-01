@@ -1814,6 +1814,60 @@ fn windows_shims() -> Result<()> {
     Ok(())
 }
 
+/// DCC interpreters such as `mayapy.exe` have no `python.exe` beside them. The virtual
+/// environment's interpreter keeps the base interpreter's name.
+#[test]
+#[cfg(windows)]
+fn windows_interpreter_not_named_python() -> Result<()> {
+    let context = uv_test::test_context_with_versions!(&["3.12"]);
+    let python_home = context
+        .python_versions
+        .first()
+        .expect("python_path_with_versions to set up the python versions")
+        .1
+        .parent()
+        .expect("the interpreter to have a parent directory")
+        .to_path_buf();
+
+    let renamed_home = context.temp_dir.child("renamed");
+    uv_fs::copy_dir_all(&python_home, &renamed_home)?;
+    fs_err::rename(
+        renamed_home.child("python.exe"),
+        renamed_home.child("renamed.exe"),
+    )?;
+    fs_err::remove_file(renamed_home.child("pythonw.exe"))?;
+
+    context
+        .venv()
+        .arg(context.venv.as_os_str())
+        .arg("--python")
+        .arg(renamed_home.child("renamed.exe").as_os_str())
+        .assert()
+        .success();
+
+    let scripts = context.venv.child("Scripts");
+    scripts.child("python.exe").assert(predicates::path::missing());
+
+    let output = std::process::Command::new(scripts.child("renamed.exe").path())
+        .arg("-c")
+        .arg("import sys; print(sys.prefix); print(sys.executable)")
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    let mut lines = stdout.lines();
+    let venv_root = dunce::canonicalize(&context.venv)?;
+    assert_eq!(PathBuf::from(lines.next().unwrap_or_default()), venv_root);
+    assert_eq!(
+        PathBuf::from(lines.next().unwrap_or_default()),
+        venv_root.join("Scripts").join("renamed.exe")
+    );
+
+    // uv finds the renamed interpreter when it opens the existing environment.
+    context.pip_freeze().assert().success();
+
+    Ok(())
+}
+
 #[test]
 fn verify_pyvenv_cfg() {
     let context = uv_test::test_context!("3.12");

@@ -248,9 +248,20 @@ pub(crate) fn create(
         .to_path_buf();
     let python_home = python_home.as_path();
 
+    // The CPython venv launcher always runs `<home>\python.exe`, so on Windows an interpreter
+    // with another name (e.g. `mayapy.exe`) gets a trampoline with its own name instead.
+    let home_lacks_python_exe = cfg!(windows)
+        && !using_minor_version_link
+        && !python_home
+            .join(WindowsExecutable::Python.exe(interpreter))
+            .is_file();
+
     // Different names for the python interpreter
     fs_err::create_dir_all(&scripts)?;
-    let executable = scripts.join(format!("python{EXE_SUFFIX}"));
+    let executable = match base_python.file_name() {
+        Some(base_python_name) if home_lacks_python_exe => scripts.join(base_python_name),
+        _ => scripts.join(format!("python{EXE_SUFFIX}")),
+    };
 
     #[cfg(unix)]
     {
@@ -325,6 +336,12 @@ pub(crate) fn create(
                 )
                 .map_err(Error::Python)?;
             }
+        } else if home_lacks_python_exe {
+            replace_link_to_executable(
+                executable.as_path(),
+                PythonExecutable::console(&executable_target),
+            )
+            .map_err(Error::Python)?;
         } else if matches!(
             interpreter.platform().os(),
             Os::Pyodide { .. } | Os::PyEmscripten { .. }
@@ -593,6 +610,13 @@ pub(crate) fn create(
                 .join("graalpy.exe")
                 .simplified_display()
                 .to_string(),
+        ));
+    }
+
+    if home_lacks_python_exe {
+        pyvenv_cfg_data.push((
+            "executable".to_string(),
+            base_python.simplified_display().to_string(),
         ));
     }
 
